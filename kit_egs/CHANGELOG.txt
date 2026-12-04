@@ -1,0 +1,35 @@
+Shintsugi EGS - changelog
+=========================
+
+Newest version first. Versions are dates (year.month.day). Players update by running the new Install.cmd; your
+progress in %LOCALAPPDATA%\Shatterline\EGS is kept.
+
+
+2026.12.02
+----------
+First public version, for Shatterline from the Epic Games Store (game build 98.0.27).
+
+Playing online again
+- SERVER LIST: Play > SERVER LIST shows the community servers. Join PvP, co-op missions and expeditions, without
+  the console and without launch options.
+- PvP maps: the Epic version ships without them, and the mod can't include them (they are game files). Bring
+  the PvP map pack, the pvp folder from the Steam version or an older Epic copy, as a folder or a .zip: put it
+  next to Install.cmd, or install it later with InstallMaps.cmd (README.txt, "PvP maps", tells how to get it).
+  Without the maps, Co-op Missions and Expeditions work, and joining a PvP server shows "map not installed"
+  and takes you back to the main screen instead of crashing the game.
+- Your Epic display name is your player name in matches (or your own name, see README.txt).
+
+Lobby and progression
+- The classic lobby with the agent line-up, perks, skins and the armory; Esc/Options and leaving a match work.
+- Saved progress: materials, perk levels and carried gear stay between sessions, kept apart from the Steam
+  version's progress.
+- Expeditions: Red Salt and MULE supply drops work.
+- Skins and loadouts you choose are kept. A saved item the game can't find no longer resets every agent.
+- First install: the agents wear their default skins.
+- Weapon paints: removing a skin gives the plain weapon again and its paints can be chosen; only an equipped
+  epic skin blocks paints, as in the original game.
+
+PvP HUD
+- Scoreboard, respawn and spot keys.
+- The "killed by" card: the player who killed you (also with a grenade or other projectile), their health and
+  the head-to-head score.

@@ -1,7 +1,7 @@
 # Shintsugi – source code
 
-Source of the compiled code and the scripts in **Shintsugi**, a fan-made mod that restores Shatterline (Steam)
-after its online services were shut down: https://www.nexusmods.com/shatterline/mods/2
+Source of the compiled code and the scripts in **Shintsugi**, a fan-made mod that restores Shatterline after its online
+services were shut down: https://www.nexusmods.com/shatterline/mods/2
 
 Shintsugi 新継ぎ = Shatterline + kintsugi: the broken game joined together again.
 
@@ -10,7 +10,8 @@ catalog updater (a PowerShell script with two C# files). The other files are gam
 format, `.pak` (Lumberyard pak, zip-based): UI layouts, Lua scripts, item definitions, skins, textures and texts.
 They are not part of this repository.
 
-Current version: **2026.11.11**.
+Current versions: **2026.11.11** (Steam), **Shintsugi EGS 2026.12.02** (Epic Games Store, see
+[Shintsugi EGS](#shintsugi-egs-epic-games-store-version)).
 
 ## The downloads and their code
 
@@ -20,6 +21,7 @@ Current version: **2026.11.11**.
 | `Shintsugi_Server_2026.11.11.zip` (Shintsugi Server Mod) | `InstallServer.cmd`, `UninstallServer.cmd` ([kit_server](kit_server)), `catalog\` ([catalog](catalog)) | `game01\shintsugi_server.pak` |
 | `Shintsugi_Skins_<pack>_2026.11.11.zip` (six skin packs) | `Install.cmd`, `Uninstall.cmd` ([kit_skin_pack](kit_skin_pack)), `server\InstallServer.cmd`, `server\UninstallServer.cmd` ([kit_server](kit_server)), `catalog\` and `server\catalog\` ([catalog](catalog)) | `game01\shintsugi_skins_<pack>.pak`, `server\game01\shintsugi_skins_<pack>_server.pak` |
 | `Shintsugi_Lite_2026.11.11.zip` (Shintsugi Lite) | none | `game01\shintsugi.pak` |
+| `Shintsugi_EGS_2026.12.02.zip` (Shintsugi EGS, Epic Games Store version) | `Bin\version.dll` ([egs_mod](egs_mod)), `Install.cmd`, `InstallMaps.cmd`, `Uninstall.cmd`, `CollectLogs.cmd`, `tools\egs_kit.ps1` ([kit_egs](kit_egs)) | `game01\shintsugi_egs.pak` |
 
 Every download also has a `README.txt` and a `SHA256SUMS.txt` (the checksums of its files). The skin packs hold no
 DLL: they need the main file's `version.dll`.
@@ -42,7 +44,7 @@ DLL: they need the main file's `version.dll`.
 | `kit_skin_pack/README.txt` | `README.txt` (skin packs) | Template: `{TITLE}`, `{PACK}` and the contents are filled in per pack |
 | `catalog/UpdateCatalog.ps1`, `catalog/AssetCatalog.cs`, `catalog/ObjectStream.cs` | `catalog\` (main file, Server Mod, skin packs) | The asset catalog updater (see below) |
 
-## What the DLL does
+## What the DLL does (Steam)
 
 `version.dll` is a proxy DLL. `Shatterline.exe` loads it from its `Bin` folder instead of the Windows one. Every
 `version.dll` export jumps to the same function in `%SystemRoot%\System32\version.dll`. On load (only inside
@@ -95,6 +97,77 @@ Shipped `Bin\version.dll` of 2026.11.11: SHA-256 `949313f58bb53c3fc235787c6e717c
 
 The `.cmd` and `.ps1` scripts and the `.cs` files are plain text and run as they are (the `.cs` files are compiled
 by PowerShell's `Add-Type` when the updater runs).
+
+## Shintsugi EGS (Epic Games Store version)
+
+The Epic Games Store build of Shatterline (98.0.27) is a different executable from the Steam one, so it has its own
+DLL and installer. Download: `Shintsugi_EGS_2026.12.02.zip`, one folder `shintsugi_egs\`.
+
+| Path | In the download as | What it is |
+|---|---|---|
+| `egs_mod/egs_mod.cpp` | `Bin\version.dll` | The Epic DLL (see below) |
+| `egs_mod/version.def` | | Export list: the 17 functions of Windows' `version.dll`, forwarded to the real one |
+| `egs_mod/build.ps1` | | Build script |
+| `kit_egs/Install.cmd`, `kit_egs/Uninstall.cmd`, `kit_egs/InstallMaps.cmd` | same names | Run `tools\egs_kit.ps1` with `-Mode Install`, `Uninstall` or `Maps` |
+| `kit_egs/tools/egs_kit.ps1` | `tools\egs_kit.ps1` | The installer (see below) |
+| `kit_egs/CollectLogs.cmd` | same name | Copies the mod's and the game's log files into `logs\` next to it, for bug reports |
+| `kit_egs/README.txt`, `kit_egs/CHANGELOG.txt` | same names | The player README and changelog |
+
+Every file of `kit_egs` is stored byte for byte as shipped: its SHA-256 matches the download's `SHA256SUMS.txt`.
+
+### What the Epic DLL does
+
+Same proxy design as the Steam DLL: every `version.dll` export jumps to `%SystemRoot%\System32\version.dll`. On load,
+only inside `Shatterline.exe` and only for the Epic build it was made for (PE TimeDateStamp `0x68E77A43` and image
+size checked; any other build is left untouched), it patches and hooks the game in memory to:
+
+- show the community server list: it searches the EOS sessions the community servers publish, through the EOS SDK
+  (`EOSSDK-Win64-Shipping.dll`) the game itself has loaded, with the game's own EOS platform; the game then joins the
+  chosen server itself;
+- turn on the classic lobby (the game's own launch options, as the Steam DLL does) and the console;
+- keep progression in `%LOCALAPPDATA%\Shatterline\EGS\offline_profile.json` (wallet, bought perks, mission materials,
+  carried expedition gear), a copy of the Steam DLL's offline profile with the Epic addresses;
+- keep the Epic game's saved data apart from the Steam version's (`Shatterline\EGS\` save folders);
+- use the Epic display name as the player name;
+- when a server plays a map that is not installed, leave the server and show a message box instead of crashing;
+- write a log, `%LOCALAPPDATA%\Shatterline\EGS\egs_mod.log` (also the call stacks of a crash or of a freeze).
+
+It has no network code of its own (the server list and joining use the game's EOS SDK and the game's own
+networking), starts no programs, does not touch the registry, and writes files only in
+`%LOCALAPPDATA%\Shatterline\EGS`. An optional `Bin\egs_mod.ini` is read for three settings (a player name of one's own,
+classic lobby off, a debug auto-join).
+
+### What the installer does
+
+`tools\egs_kit.ps1`, started by the `.cmd` files with `powershell -ExecutionPolicy Bypass -File`:
+
+- finds the game folder in the Epic Games Launcher's list of installed games
+  (`%ProgramData%\Epic\UnrealEngineLauncher\LauncherInstalled.dat`), or takes the folder it is given;
+- refuses while Shatterline runs; warns (and asks) when `Shatterline.exe` is not the build the mod was made for;
+- **Install:** copies `Bin\version.dll` and `game01\shintsugi_egs.pak` into the game folder (another mod's
+  `version.dll` is kept as `version.dll.other`); on a first install writes the agents' default skins as the saved
+  choice; installs a PvP map pack when the player put one next to it;
+- **Maps:** copies the PvP map pack the player brings (the `game01\levels\pvp` folder of their own Steam or older Epic
+  copy, or a zip of it) into `game01\levels\pvp`. The mod ships no maps;
+- **Uninstall:** removes the mod's files (and maps it installed), puts back another mod's `version.dll`, keeps the
+  player's progress.
+
+No network access; it reads and writes only the game folder, the map pack it is given, a temporary folder for an
+unzipped map pack, and `%LOCALAPPDATA%\Shatterline\EGS`.
+
+### Building the Epic DLL
+
+Toolchain as above (`tools\llvm-mingw\llvm-mingw-20261020-ucrt-x86_64`), then in PowerShell, in this folder:
+
+```powershell
+.\egs_mod\build.ps1
+```
+
+This builds `egs_mod\out\version.dll`. The rebuild has the same size as the shipped one (385,024 bytes for
+2026.12.02) and differs only in its two build times: the PE header's TimeDateStamp (offset 0x80) and the time in the
+log line `Shatterline EGS mod starting (built <date> <time>)`. Checked 2026-12-04.
+Shipped `Bin\version.dll` of Shintsugi EGS 2026.12.02: SHA-256
+`47aca8b384c45f7c79442504a4f35f9940e3c76d5c740efbca9aaa33271a4fa5`.
 
 ## Not affiliated
 
