@@ -5,6 +5,62 @@ Newest version first. Versions are dates (year.month.day). Players update by run
 progress in %LOCALAPPDATA%\Shatterline is kept. "Server part" changes only matter to server hosts.
 
 
+2026.12.16
+----------
+Before a PvP match
+- New: the original pre-match screen is back for PvP matches. While the match waits for players, it lists your
+  team on the right ("YOUR TEAM", players joined / team size), with each teammate's name, chosen operative and
+  Waiting or Ready. The list updates as players join, pick an operative or press Ready. The match starts
+  when everyone is Ready or when the server's wait time is over.
+
+Shooting range
+- The Shooting range runs on your own PC again, as in the original game: no server needed.
+
+Items
+- Unfinished and test items the game files still contain are no longer owned: the prototype light machine gun,
+  the HV-MTL robots, pickup-only and Expedition-only weapons in loadout slots, three default-slot knife variants,
+  and developer test badges. Expeditions still hand out their weapons in the mission.
+
+Your equipment
+- Fixed: opening a player's profile could reset the look of EVERY agent to the default one.
+- Fixed: when an item you had equipped was no longer installed (you removed a skin pack, or a mod update renamed
+  an item), the game reset the saved equipment of EVERY agent. Now only that item is affected: the agent shows
+  its default part in its place, and your choice comes back when the pack is installed again. offline_profile.log
+  names such items once per session.
+- New: Install.cmd and Uninstall.cmd copy your saves (progress, equipment, settings) to
+  %LOCALAPPDATA%\Shatterline_backups before they change anything, a new folder each time.
+- New: selected_items.savedata.bak, a copy of your saved equipment from the start of each game session. The game
+  started without the mod clears the saved equipment of every agent; the mod now puts it back from this copy.
+
+Squads and recent players
+- Players from your last match (the Recent section of the social panel) now show the badge they wore in that
+  match, not the default one. Both of you need this version.
+
+Weapon skins
+- Fixed: the Conciliator's Kumo skin looked like the Biplane skin (a mix-up in the original game files). It now
+  has its own look.
+
+Skin packs
+- New: Biker Goggles. Malva's biker goggles for Brisa, Kite, Mongoose, Orbit, Pill, Ram and Strix.
+- New: Face Paints: Mixup Women. Face paints moved between Brisa, Malva and Strix.
+- New: Hidden Arsenal. Weapon content the game files hold but never offered: the Drachen Prototype and Kungen
+  Cartel legendary skins and the Light mace.
+- Pill Camo: Hexagon, Pixel, Jungle, Trench, Forest, Lush, Botanical and Botanical Dark Vest + Pants. Winter and
+  Abstract were redone: cleaner patches, and the sleeves match the vest.
+
+Server part
+- New: the restart folder, a start script that restarts the server after every match. A server that had been
+  running for about three days made the players' game freeze for a moment again and again, most visibly in PvP;
+  after a restart that was gone. The script also waits for the internet before it starts a server: one started
+  without it never loads a map. See RESTART AFTER EVERY MATCH in the server part's README.txt.
+- Fixed: in some Expeditions no red salt and no MULEs appeared (the salt spawner missed the players and worked far
+  away from them).
+- Spectating: the server list's SPECTATE button works on a server when its config allows spectators. Hosts add
+  "max_spectators_count": 2 after "max_players_count" in each mission of their game_server_config_*.json.
+  Known issue: a spectator who joins before the match starts delays the start: the server waits until its
+  pre-match timers run out.
+
+
 2026.11.11
 ----------
 Skin packs

@@ -2,7 +2,7 @@
 # UninstallServer.cmd) after they copy or remove paks.
 # The game finds a slice or model by looking its path up in game01\assetcatalog.pak, the index the developers' build
 # tools wrote for every game update. A file the catalog doesn't list is not found even when a pak holds it. This
-# script lists the models and slices of the installed Shintsugi paks (game01\shintsugi*.pak) in the catalog:
+# script lists the models, slices and motions of the installed Shintsugi paks (game01\shintsugi*.pak) in the catalog:
 # - the first time, the game's own catalog is kept as game01\assetcatalog.pak.orig;
 # - every run builds assetcatalog.pak again from that copy plus the paks installed now, so a removed pak's entries
 #   go away with it;
@@ -25,7 +25,7 @@ function Test-Ours([string]$pak) {
     try { $null -ne $z.GetEntry($marker) } finally { $z.Dispose() }
 }
 
-# models and slices of the installed Shintsugi paks
+# models, slices and motions of the installed Shintsugi paks
 $files = New-Object 'System.Collections.Generic.List[CatalogFile]'
 foreach ($pak in Get-ChildItem -LiteralPath $Game01 -Filter 'shintsugi*.pak' -File | Sort-Object Name) {
     $z = [IO.Compression.ZipFile]::OpenRead($pak.FullName)
@@ -85,4 +85,4 @@ try {
     $zip.Dispose()
 } finally { $fs.Dispose() }
 Move-Item -LiteralPath $tmp -Destination $cat -Force
-"Asset catalog: $added models and slices of the Shintsugi paks listed (the game's own catalog is kept as assetcatalog.pak.orig)."
+"Asset catalog: $added models, slices and motions of the Shintsugi paks listed (the game's own catalog is kept as assetcatalog.pak.orig)."

@@ -1,6 +1,7 @@
 @echo off
 rem Shintsugi (Shatterline mod) - installer. Double-click it: it finds Shatterline in the Steam libraries and copies
-rem the mod into the game folder: Bin\version.dll and game01\shintsugi.pak. Nothing else changes: skin packs
+rem the mod into the game folder: Bin\version.dll and game01\shintsugi.pak. Before that it copies your saves to
+rem %LOCALAPPDATA%\Shatterline_backups. Nothing else changes: skin packs
 rem (game01\shintsugi_skins_*.pak, separate downloads) already in game01 stay as they are.
 rem The game folder can also be given: drop the Shatterline folder onto this file, or
 rem   Install.cmd "X:\...\steamapps\common\Shatterline"
@@ -31,6 +32,7 @@ tasklist /fi "imagename eq Shatterline.exe" | find /i "Shatterline.exe" >nul && 
 )
 echo Game folder: "%GAME%"
 echo.
+call :backup || goto backupfail
 rem Earlier versions of this mod used other pak names (s9_client_mods.pak, zz_custom.pak). The game loads every
 rem game01\*.pak, so an old one next to shintsugi.pak would mix two versions: it is renamed to .old
 for %%F in (s9_client_mods.pak zz_custom.pak) do (
@@ -69,6 +71,12 @@ echo That is not the Shatterline folder (it must contain Bin\Shatterline.exe and
 echo Install Shatterline from Steam first, then run Install.cmd again.
 goto end
 
+:backupfail
+echo.
+echo Your saves in "%LOCALAPPDATA%\Shatterline" could not be copied, so nothing was changed.
+echo Check the free space on that drive and run this file again.
+goto end
+
 :copyfail
 echo.
 echo Could not copy the files into "%GAME%".
@@ -85,6 +93,22 @@ echo mod page.
 :end
 echo.
 pause
+exit /b 0
+
+rem Copies the saves (%LOCALAPPDATA%\Shatterline: progress, equipment, settings) into a new dated folder of
+rem %LOCALAPPDATA%\Shatterline_backups. Only copies: the saves themselves and older backups are never changed.
+rem Left out: downloaded news pictures and files the mod makes anew at each start.
+:backup
+set "SAVES=%LOCALAPPDATA%\Shatterline"
+if not exist "%SAVES%\" exit /b 0
+set "STAMP="
+for /f %%D in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HHmmss"') do set "STAMP=%%D"
+if not defined STAMP exit /b 1
+set "BACKUP=%LOCALAPPDATA%\Shatterline_backups\%STAMP%_before_install"
+"%SystemRoot%\System32\robocopy.exe" "%SAVES%" "%BACKUP%" /e /r:2 /w:1 /xd generated /xf image_cache_*.savedata >nul
+if errorlevel 8 exit /b 1
+echo Saved a copy of your progress and equipment: "%BACKUP%"
+echo.
 exit /b 0
 
 rem Lists the models of the installed Shintsugi paks in the game's asset catalog (game01\assetcatalog.pak; the

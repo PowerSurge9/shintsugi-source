@@ -655,6 +655,7 @@ static void LinkBadgeItems(void* inventory)
 // the item link pass, which walks the item list).
 static bool g_restoring;
 static std::set<std::string> g_packItems;     // the items of the installed skin packs (ScanSkinPacks), not saved
+static std::map<std::string, std::string> g_packItemFiles;   // item -> its .item path in the pak (heroes' loadouts)
 static void RestoreOwnedItems(void* inventory, const char* when, bool mayRemove)
 {
     if (g_restoring) return;
@@ -1729,6 +1730,25 @@ struct SquadFriend {
     bool operator==(const SquadFriend& o) const { return nick == o.nick && icon == o.icon && background == o.background; }
 };
 static std::map<uint32_t, SquadFriend> g_squadPlaying;
+// Our badge as other players get it ("<icon>,<background>", each only if the game ships it, else empty): rich
+// presence for Steam friends, match lobby member data for everyone in the match
+static std::string MyBadge()
+{
+    return (IsKnownBadge(g_nameplateIcon, kBadgeIcon) ? g_nameplateIcon : std::string()) + "," +
+           (IsKnownBadge(g_nameplateBackground, kBadgeBackground) ? g_nameplateBackground : std::string());
+}
+// Another player's "<icon>,<background>" (Steam text, theirs to choose): at most 200 characters read, only badges the
+// game ships kept; false if neither is
+static bool ParseBadge(const char* text, std::string& icon, std::string& background)
+{
+    std::string theirs = text ? std::string(text, strnlen(text, 200)) : std::string();
+    size_t comma = theirs.find(',');
+    if (comma == std::string::npos) return false;
+    std::string i = theirs.substr(0, comma), b = theirs.substr(comma + 1);
+    if (IsKnownBadge(i, kBadgeIcon)) icon = i;
+    if (IsKnownBadge(b, kBadgeBackground)) background = b;
+    return !icon.empty() || !background.empty();
+}
 static std::string g_squadBadgeSent;          // our rich presence "badge" value
 static ULONGLONG g_squadBadgeSentAt;
 static const ULONGLONG kSquadBadgeRefreshMs = 30000;   // set again now and then, in case the game clears it
@@ -1757,7 +1777,10 @@ static std::string g_matchSession, g_matchCallSession;
 static uint64_t g_matchLobby, g_matchCreateCall, g_matchJoinCall;
 static bool g_inMatch, g_matchSpawned, g_matchSearchDue, g_matchPollLogged;
 static time_t g_matchJoinedAt, g_matchEndedAt;
-static std::map<uint32_t, std::string> g_recent;
+// A recent player: Steam name and the badge they published in the match lobby (empty: none, or an older DLL)
+struct RecentPlayer { std::string nick, icon, background; };
+static std::map<uint32_t, RecentPlayer> g_recent;
+static std::string g_matchBadgeSent;          // our badge in the match lobby's member data (empty: not sent yet)
 
 static bool SteamReady()
 {
@@ -1903,10 +1926,18 @@ static void SquadDeleteInvite(uint32_t account)
     g_steam.DeleteLobbyData(g_steam.mm, g_squadLobby, AccountKey("to_", account).c_str());
 }
 
-// Everyone in the match lobby now joins the recent players (and Steam's own "recent games" list)
+// Everyone in the match lobby now joins the recent players (and Steam's own "recent games" list). Our badge goes into
+// the lobby's member data once (again only if it changes); a player's badge is read until one is found (member data
+// is Steam's local copy, no network), so it's the badge they wore in this match.
 static void MatchCollect()
 {
     if (!g_matchLobby) return;
+    std::string badge = MyBadge();
+    if (badge != g_matchBadgeSent) {
+        g_steam.SetLobbyMemberData(g_steam.mm, g_matchLobby, "badge", badge.c_str());
+        Log("Squads: your badge for the players of this match: %s", badge.c_str());
+        g_matchBadgeSent = badge;
+    }
     int n = g_steam.GetNumLobbyMembers(g_steam.mm, g_matchLobby);
     for (int i = 0; i < n && i < kMatchMaxMembers * 2; ++i) {
         uint64_t id = g_steam.GetLobbyMemberByIndex(g_steam.mm, g_matchLobby, i);
@@ -1916,8 +1947,12 @@ static void MatchCollect()
         auto it = g_recent.find(a);
         if (it == g_recent.end()) {
             g_steam.SetPlayedWith(g_steam.friends, id);
-            g_recent[a] = nick;
-        } else if (nick != std::to_string(a)) it->second = nick;
+            it = g_recent.emplace(a, RecentPlayer{ nick }).first;
+        } else if (nick != std::to_string(a)) it->second.nick = nick;
+        RecentPlayer& r = it->second;
+        if (r.icon.empty() && r.background.empty() &&
+            ParseBadge(g_steam.GetLobbyMemberData(g_steam.mm, g_matchLobby, id, "badge"), r.icon, r.background))
+            Log("Squads: %s wears badge %s,%s", r.nick.c_str(), r.icon.c_str(), r.background.c_str());
     }
 }
 
@@ -1927,6 +1962,7 @@ static void MatchLeaveLobby()
     MatchCollect();
     g_steam.LeaveLobby(g_steam.mm, g_matchLobby);
     g_matchLobby = 0;
+    g_matchBadgeSent.clear();                   // the next match lobby gets it again
 }
 
 // You joined a server: a new match, a new recent players list
@@ -1952,7 +1988,7 @@ static void MatchEnd()
     g_matchSession.clear();
     g_inMatch = false;
     std::string names;
-    for (auto& r : g_recent) names += (names.empty() ? "" : ", ") + r.second;
+    for (auto& r : g_recent) names += (names.empty() ? "" : ", ") + r.second.nick;
     Log("Squads: back in the lobby; recent players: %s", names.empty() ? "none (nobody else with this mod)" : names.c_str());
 }
 
@@ -2201,8 +2237,7 @@ static void SquadPoll()
     ULONGLONG now = GetTickCount64();
     if (now - g_squadFriendScan < kSquadFriendScanMs) return;
     g_squadFriendScan = now;
-    std::string badge = (IsKnownBadge(g_nameplateIcon, kBadgeIcon) ? g_nameplateIcon : std::string()) + "," +
-                        (IsKnownBadge(g_nameplateBackground, kBadgeBackground) ? g_nameplateBackground : std::string());
+    std::string badge = MyBadge();
     if (badge != g_squadBadgeSent || now - g_squadBadgeSentAt >= kSquadBadgeRefreshMs) {
         g_steam.SetRichPresence(g_steam.friends, "badge", badge.c_str());
         if (badge != g_squadBadgeSent) Log("Squads: your badge for your Steam friends: %s", badge.c_str());
@@ -2220,14 +2255,7 @@ static void SquadPoll()
             continue;
         SquadFriend& pf = playing[ToAccount(id)];
         pf.nick = SteamNick(ToAccount(id));
-        const char* rp = g_steam.GetFriendRichPresence(g_steam.friends, id, "badge");
-        std::string theirs = rp ? std::string(rp, strnlen(rp, 200)) : std::string();
-        size_t comma = theirs.find(',');
-        if (comma != std::string::npos) {
-            std::string icon = theirs.substr(0, comma), background = theirs.substr(comma + 1);
-            if (IsKnownBadge(icon, kBadgeIcon)) pf.icon = icon;
-            if (IsKnownBadge(background, kBadgeBackground)) pf.background = background;
-        }
+        ParseBadge(g_steam.GetFriendRichPresence(g_steam.friends, id, "badge"), pf.icon, pf.background);
         if (!game.lobby || game.lobby == g_squadLobby || g_squadDeclined.count(game.lobby))
             continue;
         g_steam.RequestLobbyData(g_steam.mm, game.lobby);
@@ -2314,7 +2342,12 @@ static std::string SquadState()
     }
     for (auto& r : g_recent) {
         bool fr = g_steam.GetFriendRelationship(g_steam.friends, kSteamIdBase + r.first) == kFriendRelationshipFriend;
-        s += "r\t" + std::to_string(r.first) + "\t" + r.second + "\t" + (fr ? "1" : "0") + "\n";
+        s += "r\t" + std::to_string(r.first) + "\t" + r.second.nick + "\t" + (fr ? "1" : "0") + "\n";
+        // the badge from the match; a friend in Shatterline now has a live one above, which stays
+        auto f = g_squadPlaying.find(r.first);
+        bool live = f != g_squadPlaying.end() && (!f->second.icon.empty() || !f->second.background.empty());
+        if (!live && (!r.second.icon.empty() || !r.second.background.empty()))
+            s += "badge\t" + std::to_string(r.first) + "\t" + r.second.icon + "\t" + r.second.background + "\n";
     }
     return s;
 }
@@ -2324,6 +2357,11 @@ static bool ValidSession(const std::string& session)
 {
     return !session.empty() && session.size() < 256 && session.find_first_of("\t\n\r") == std::string::npos;
 }
+
+static std::string StatsCommand(const std::string& id);   // profile statistics, see there
+#ifdef SHINTSUGI_AUTH
+static void AuthPoll();                                    // Steam sign-in on our backend (build.ps1 -Auth), see there
+#endif
 
 // One bridge call: fields separated by \1, the first is the command
 static std::string SquadCommand(const std::string& text)
@@ -2339,9 +2377,13 @@ static std::string SquadCommand(const std::string& text)
         return "ok\n";
     }
     if (cmd == "skiphighlight") return SkipHighlight() ? "ok\n" : "none\n";   // the post-session skip key
+    if (cmd == "stats") return StatsCommand(arg(1));                         // the profile page's numbers
     if (cmd == "match") SetMatchMission(arg(2));   // also without Steam: carried gear depends on it, not squads
     if (!SteamReady()) return "nosteam\n";
     SquadPoll();
+#ifdef SHINTSUGI_AUTH
+    AuthPoll();
+#endif
     if (cmd == "state") return SquadState();
     if (cmd == "invite") {
         uint32_t a = ParseAccount(arg(2));          // the friend's external (Steam) id, else its player id
@@ -2538,6 +2580,36 @@ static void InstallOutfitPartPatch()
     memcpy(p, kSpawnPartAutoRegisterNew, sizeof(kSpawnPartAutoRegisterNew));
     VirtualProtect(p, sizeof(kSpawnPartAutoRegisterNew), old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, sizeof(kSpawnPartAutoRegisterNew));
+}
+
+// Equipment reset: InventoryComponentStub::LoadInventoryTask (0x1481D9C30) checks every saved equipment entry (+0x2D8)
+// against the items it just loaded (+0x2B8); the first entry not found clears and saves the equipment of ALL heroes
+// ("Reset equipped attachments data due to not valid attachment <item>"). SavedOwnersMissing covers items that are in
+// no inventory file, but the inventory load of the player profile page fails the check on the game's own items too
+// (m_pill, h_ram...: 10 of 14 such loads in the logs of 2026-10-25..12-03). The first instruction of the reset block is
+// replaced with a jump to the loop's "next entry" (0x1481D9F22): an entry that is not found is skipped and kept. Same
+// patch as the Epic DLL's kEquipmentReset.
+static const uintptr_t kEquipmentReset = 0x1481D9DAD;
+static const unsigned char kEquipmentResetOld[] = { 0x45, 0x33, 0xFF, 0x48, 0xC7 };   // xor r15d, r15d; mov [rsp+70h]..
+static const unsigned char kEquipmentResetNew[] = { 0xE9, 0x70, 0x01, 0x00, 0x00 };   // jmp 0x1481D9F22
+
+// Optional: without it opening a player profile can reset the saved equipment of every hero
+static void InstallEquipmentResetPatch()
+{
+    unsigned char* p = (unsigned char*)Va(kEquipmentReset);
+    if (memcmp(p, kEquipmentResetOld, sizeof(kEquipmentResetOld)) != 0) {
+        Log("Game code is not where expected; saved equipment can be reset by the profile page");
+        return;
+    }
+    DWORD old;
+    if (!VirtualProtect(p, sizeof(kEquipmentResetNew), PAGE_EXECUTE_READWRITE, &old)) {
+        Log("ERROR: equipment reset guard not installed (%lu)", GetLastError());
+        return;
+    }
+    memcpy(p, kEquipmentResetNew, sizeof(kEquipmentResetNew));
+    VirtualProtect(p, sizeof(kEquipmentResetNew), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, sizeof(kEquipmentResetNew));
+    Log("Equipment reset guard installed");
 }
 
 // New outfits: their slices (third-person, first-person, lobby) are looked up by other code than SpawnPart, also with
@@ -2949,7 +3021,9 @@ static void ScanSkinPacks()
                 ++lists;
             } else if (_strnicmp(f.c_str(), kItemsDir, sizeof(kItemsDir) - 1) == 0 && EndsWithNoCase(f, ".item")) {
                 size_t slash = f.find_last_of('/');
-                if (g_packItems.insert(f.substr(slash + 1, f.size() - slash - 1 - 5)).second) ++items;
+                std::string name = f.substr(slash + 1, f.size() - slash - 1 - 5);
+                if (g_packItems.insert(name).second) ++items;
+                g_packItemFiles[name] = f;
             }
         }
         Log("Skin pack %ls: %u items, %u icon lists%s", pak.c_str(), items, lists,
@@ -3060,6 +3134,321 @@ static bool IsInventoryFile(const char* path, std::string& leaf)
     return leaf.compare(0, 9, "inventory") == 0 && leaf.find('/') == std::string::npos && EndsWithNoCase(leaf, ".json");
 }
 
+// The string value of "key": "value" after position from (npos = not there)
+static size_t FindStringValue(const std::string& s, const char* key, size_t from, std::string& value)
+{
+    size_t i = s.find(std::string("\"") + key + "\"", from);
+    if (i == std::string::npos) return i;
+    i += strlen(key) + 2;
+    SkipSpace(s, i);
+    if (i >= s.size() || s[i] != ':') return std::string::npos;
+    ++i;
+    return ReadString(s, i, value) ? i : std::string::npos;
+}
+
+// A pack's hero (an .item of category "preset") comes with its loadout: its link_info "slots" ("primary_weapon":
+// "pt08", ...) as the inventory entry's slots, as the live backend gave a new hero. With no slots the hero would have
+// nothing equipped. Other items keep empty slots (an outfit's parts come from its item file anyway).
+static std::string PresetSlots(const std::string& item)
+{
+    std::string category;
+    size_t info = item.find("\"link_info\"");
+    if (info == std::string::npos || FindStringValue(item, "category", info, category) == std::string::npos ||
+        category != "preset")
+        return "";
+    size_t i = item.find("\"slots\"", info);
+    if (i == std::string::npos) return "";
+    i += 7;
+    SkipSpace(item, i);
+    if (i >= item.size() || item[i] != ':') return "";
+    ++i;
+    SkipSpace(item, i);
+    if (i >= item.size() || item[i] != '{') return "";
+    ++i;
+    std::string slots;
+    for (;;) {
+        SkipSpace(item, i);
+        if (i < item.size() && item[i] == '}') return slots;
+        std::string slot, value;
+        if (!ReadString(item, i, slot)) return "";
+        SkipSpace(item, i);
+        if (i >= item.size() || item[i] != ':') return "";
+        ++i;
+        if (!ReadString(item, i, value)) return "";
+        SkipSpace(item, i);
+        if (i < item.size() && item[i] == ',') ++i;
+        if (value.empty()) continue;
+        if (!slots.empty()) slots += ", ";
+        slots += "{\"item_name\": " + JsonQuote(value) + ", \"slot_name\": " + JsonQuote(slot) + "}";
+    }
+}
+
+// ---- Saved equipment in the served inventory file.
+// The stub lays selected_items.savedata (your equipment: outfit, weapons, skins per hero) over your own inventory
+// only. Every other inventory answer is the plain file, with the outfits FragLab set: the profile page's hero preview
+// (StatisticsFrontend RequestPlayerCharacterInventory, which reads the file again) wore those, not yours. So the
+// served file carries the saved links in its items' slots; the stub's own overlay then changes nothing.
+
+// Skips one JSON value at i; false on a malformed text
+static bool SkipJsonValue(const std::string& s, size_t& i, int depth = 0)
+{
+    SkipSpace(s, i);
+    if (i >= s.size() || depth > 64) return false;
+    char c = s[i];
+    if (c == '"') { std::string t; return ReadString(s, i, t); }
+    if (c == '{' || c == '[') {
+        char close = c == '{' ? '}' : ']';
+        ++i;
+        for (bool first = true;; first = false) {
+            SkipSpace(s, i);
+            if (i < s.size() && s[i] == close) { ++i; return true; }
+            if (!first) {
+                if (i >= s.size() || s[i] != ',') return false;
+                ++i;
+            }
+            if (c == '{') {
+                std::string key;
+                if (!ReadString(s, i, key)) return false;
+                SkipSpace(s, i);
+                if (i >= s.size() || s[i] != ':') return false;
+                ++i;
+            }
+            if (!SkipJsonValue(s, i, depth + 1)) return false;
+        }
+    }
+    size_t from = i;
+    while (i < s.size() && (isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.')) ++i;
+    return i > from;
+}
+
+// f(key, value start) for each member of the object at i; i ends after it. f returns false to stop with an error.
+template <class F> static bool ForEachMember(const std::string& s, size_t& i, F f)
+{
+    SkipSpace(s, i);
+    if (i >= s.size() || s[i] != '{') return false;
+    ++i;
+    for (bool first = true;; first = false) {
+        SkipSpace(s, i);
+        if (i < s.size() && s[i] == '}') { ++i; return true; }
+        if (!first) {
+            if (i >= s.size() || s[i] != ',') return false;
+            ++i;
+        }
+        std::string key;
+        if (!ReadString(s, i, key)) return false;
+        SkipSpace(s, i);
+        if (i >= s.size() || s[i] != ':') return false;
+        ++i;
+        SkipSpace(s, i);
+        size_t value = i;
+        if (!SkipJsonValue(s, i) || !f(key, value, i)) return false;
+    }
+}
+
+// f(start, end) for each element of the array at i; i ends after it
+template <class F> static bool ForEachElement(const std::string& s, size_t& i, F f)
+{
+    SkipSpace(s, i);
+    if (i >= s.size() || s[i] != '[') return false;
+    ++i;
+    for (bool first = true;; first = false) {
+        SkipSpace(s, i);
+        if (i < s.size() && s[i] == ']') { ++i; return true; }
+        if (!first) {
+            if (i >= s.size() || s[i] != ',') return false;
+            ++i;
+        }
+        SkipSpace(s, i);
+        size_t start = i;
+        if (!SkipJsonValue(s, i) || !f(start, i)) return false;
+    }
+}
+
+typedef std::vector<std::pair<std::string, std::string>> SlotList;   // (slot name, linked item name)
+
+// [{"item_name": linked, "slot_name": slot}, ...] or {"slot_name", "item_name"} objects, in their order
+static bool ReadSlotList(const std::string& s, size_t i, SlotList& out)
+{
+    return ForEachElement(s, i, [&](size_t a, size_t) {
+        size_t k = a;
+        std::string slot, item;
+        bool ok = ForEachMember(s, k, [&](const std::string& key, size_t v, size_t) {
+            if (key == "slot_name") return ReadString(s, v, slot);
+            if (key == "item_name") return ReadString(s, v, item);
+            return true;
+        });
+        if (ok && !slot.empty()) out.push_back({ slot, item });
+        return ok;
+    });
+}
+
+// selected_items.savedata ({"item_links": [{"item_name", "slots": [...]}]}) -> item -> its saved slots, and in owners
+// every item_name that has an entry (also one with no slots: the game checks each entry's item, see SavedOwnersMissing)
+static bool ParseSavedLinks(const std::string& s, std::map<std::string, SlotList>& out, std::set<std::string>& owners)
+{
+    size_t i = s.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    return ForEachMember(s, i, [&](const std::string& key, size_t v, size_t) {
+        if (key != "item_links") return true;
+        return ForEachElement(s, v, [&](size_t a, size_t) {
+            size_t k = a;
+            std::string item;
+            SlotList slots;
+            bool ok = ForEachMember(s, k, [&](const std::string& key2, size_t v2, size_t) {
+                if (key2 == "item_name") return ReadString(s, v2, item);
+                if (key2 == "slots") return ReadSlotList(s, v2, slots);
+                return true;
+            });
+            if (ok && !item.empty()) owners.insert(item);
+            if (ok && !item.empty() && !slots.empty()) out[item] = slots;
+            return ok;
+        });
+    });
+}
+
+static bool ReadSmallFile(const std::wstring& path, std::string& text)
+{
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    char buf[65536];
+    for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0 && text.size() < (16u << 20);) text.append(buf, n);
+    fclose(f);
+    return true;
+}
+
+// The game started once without this mod doesn't know the mod's items and saves an EMPTY equipment list ("Reset
+// equipped attachments data", seen 2026-12-17 after an uninstall). With this mod that never happens, so an empty list
+// next to a selected_items.savedata.bak that has equipment is put back from it. Runs at the start, before the game
+// reads its saves. A list that has anything in it, or can't be read, is never touched.
+static void RestoreEmptiedEquipment()
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g_dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        std::wstring file = g_dir + L"\\" + fd.cFileName + L"\\selected_items.savedata";
+        std::string now, before;
+        std::map<std::string, SlotList> links;
+        std::set<std::string> owners, ownersBefore;
+        if (!ReadSmallFile(file, now) || !ParseSavedLinks(now, links, owners) || !owners.empty()) continue;
+        if (!ReadSmallFile(file + L".bak", before) || !ParseSavedLinks(before, links, ownersBefore) ||
+            ownersBefore.empty()) continue;
+        std::wstring tmp = file + L".tmp";   // copied first, then renamed: never half a file
+        if (CopyFileW((file + L".bak").c_str(), tmp.c_str(), FALSE) &&
+            MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            Log("Saved equipment was empty (the game ran without the mod?): %zu items put back from %ls.bak",
+                ownersBefore.size(), file.c_str());
+        else Log("ERROR: saved equipment not put back from %ls.bak (%lu)", file.c_str(), GetLastError());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// The game's save folder is %LOCALAPPDATA%\Shatterline\<one per platform>; the newest selected_items.savedata wins
+// The first read of a session also keeps the file as selected_items.savedata.bak (a way back if the equipment is ever
+// reset again), unless it holds no equipment: an empty list never replaces a backup that has some.
+static bool ReadSavedEquipment(std::map<std::string, SlotList>& links, std::set<std::string>& owners,
+                               std::wstring& from)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g_dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME best = {};
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        std::wstring file = g_dir + L"\\" + fd.cFileName + L"\\selected_items.savedata";
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &a)) continue;
+        if (CompareFileTime(&a.ftLastWriteTime, &best) > 0) { best = a.ftLastWriteTime; from = file; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (from.empty()) return false;
+    std::string text;
+    if (!ReadSmallFile(from, text)) return false;
+    bool ok = ParseSavedLinks(text, links, owners);
+    static volatile LONG backedUp = 0;
+    if (ok && !owners.empty() && InterlockedExchange(&backedUp, 1) == 0) {
+        std::wstring bak = from + L".bak";
+        if (CopyFileW(from.c_str(), bak.c_str(), FALSE)) Log("Equipment backup: %ls", bak.c_str());
+        else Log("ERROR: equipment backup failed (%lu)", GetLastError());
+    }
+    return ok;
+}
+
+// Lays the saved links over the slots of the inventory text's items ({"items": [{"item_name", "slots"}, ...]}).
+// Returns how many items changed; -1 = the text isn't an inventory this understands (left as it was).
+static int ApplySavedEquipment(std::string& text, const std::map<std::string, SlotList>& links)
+{
+    struct Change { size_t from, to; std::string slots; };
+    std::vector<Change> changes;
+    size_t i = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    bool ok = ForEachMember(text, i, [&](const std::string& key, size_t v, size_t) {
+        if (key != "items") return true;
+        return ForEachElement(text, v, [&](size_t a, size_t) {
+            size_t k = a, slotsFrom = 0, slotsTo = 0;
+            std::string item;
+            bool okItem = ForEachMember(text, k, [&](const std::string& key2, size_t v2, size_t end2) {
+                if (key2 == "item_name") return ReadString(text, v2, item);
+                if (key2 == "slots") { slotsFrom = v2; slotsTo = end2; }
+                return true;
+            });
+            if (!okItem) return false;
+            auto saved = links.find(item);
+            if (saved == links.end() || slotsTo == 0) return true;
+            SlotList slots;
+            if (!ReadSlotList(text, slotsFrom, slots)) return false;
+            bool changed = false;
+            for (const auto& link : saved->second) {
+                if (link.second.empty()) continue;   // nothing linked: the file's item stays
+                auto it = std::find_if(slots.begin(), slots.end(),
+                                       [&](const std::pair<std::string, std::string>& s) { return s.first == link.first; });
+                if (it == slots.end()) { slots.push_back(link); changed = true; }
+                else if (it->second != link.second) { it->second = link.second; changed = true; }
+            }
+            if (!changed) return true;
+            std::string out = "[";
+            for (const auto& s : slots) {
+                if (out.size() > 1) out += ", ";
+                out += "{\"item_name\": " + JsonQuote(s.second) + ", \"slot_name\": " + JsonQuote(s.first) + "}";
+            }
+            changes.push_back({ slotsFrom, slotsTo, out + "]" });
+            return true;
+        });
+    });
+    if (!ok) return -1;
+    for (auto c = changes.rbegin(); c != changes.rend(); ++c) text.replace(c->from, c->to - c->from, c->slots);
+    return (int)changes.size();
+}
+
+// The stub's check after loading an inventory file (InventoryComponentStub::LoadInventoryTask 0x1481D9C30, the loop
+// right after the config/backend file is read): every entry of the saved equipment list (+0x2D8, the item_name of each
+// selected_items.savedata entry: a hero, weapon or outfit whose slots were saved) must be an item of the file (+0x2B8);
+// the first one that isn't clears the whole list and saves it. The linked items inside the slots aren't checked there
+// (a missing one is only dropped from its slot by the link pass). Returns the saved owners that are neither items of
+// the inventory text nor among ours (empty when the text isn't an inventory this understands).
+static std::set<std::string> SavedOwnersMissing(const std::string& text, const std::set<std::string>& owners,
+                                                const std::set<std::string>& ours)
+{
+    std::set<std::string> missing;
+    if (owners.empty()) return missing;
+    std::set<std::string> fileItems;
+    size_t i = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    bool ok = ForEachMember(text, i, [&](const std::string& key, size_t v, size_t) {
+        if (key != "items") return true;
+        return ForEachElement(text, v, [&](size_t a, size_t) {
+            size_t k = a;
+            return ForEachMember(text, k, [&](const std::string& key2, size_t v2, size_t) {
+                std::string name;
+                if (key2 == "item_name" && ReadString(text, v2, name)) fileItems.insert(name);
+                return true;
+            });
+        });
+    });
+    if (!ok) return missing;
+    for (const std::string& owner : owners)
+        if (!fileItems.count(owner) && !ours.count(owner)) missing.insert(owner);
+    return missing;
+}
+
 // 0 = open the game's own file
 static uint32_t OpenInventoryWithOurItems(void* pak, const char* path, const char* mode, uint32_t flags,
                                           const std::string& leaf)
@@ -3070,26 +3459,69 @@ static uint32_t OpenInventoryWithOurItems(void* pak, const char* path, const cha
     for (const std::string& item : ChosenBadgeItems()) items.insert(item);
     items.insert(g_packItems.begin(), g_packItems.end());
     LeaveCriticalSection(&g_lock);
-    if (items.empty()) return 0;
+    std::map<std::string, SlotList> links;
+    std::set<std::string> owners;
+    std::wstring linksFrom;
+    bool readLinks = ReadSavedEquipment(links, owners, linksFrom);
+    bool haveLinks = readLinks && !links.empty();
+    if (items.empty() && !haveLinks && owners.empty()) return 0;
 
     std::string text;
     if (!ReadEngineFile(pak, path, mode, flags, text)) {
         Log("Inventory file %s not readable; equipped skin pack items may be reset after a match", path);
         return 0;
     }
+    // Saved equipment of an item that is no longer here (its skin pack was removed, a mod update renamed or dropped
+    // it, the other platform's mod added it): the stub would reset ALL saved equipment of every hero for that one
+    // item (SavedOwnersMissing). It is kept in the inventory instead, so only that item is affected: a pack outfit or
+    // part shows the hero's default one (HookGetAssetIdByPath, HookAddOutfitPart), and the choice comes back when the
+    // pack is installed again.
+    std::set<std::string> missing = SavedOwnersMissing(text, owners, items);
+    if (!missing.empty()) {
+        static SRWLOCK logLock = SRWLOCK_INIT;
+        static std::set<std::string> logged;   // one line per item and session (the inventory loads after each match)
+        std::string names;
+        AcquireSRWLockExclusive(&logLock);
+        for (const std::string& item : missing)
+            if (logged.size() < 200 && logged.insert(item).second) names += (names.empty() ? "" : ", ") + item;
+        ReleaseSRWLockExclusive(&logLock);
+        if (!names.empty())
+            Log("Saved equipment kept for items that are not installed here (a removed skin pack or an older mod "
+                "version): %s", names.c_str());
+        items.insert(missing.begin(), missing.end());
+    }
     std::vector<std::string> entries;
-    for (const std::string& item : items)
-        if (text.find("\"" + item + "\"") == std::string::npos)
-            entries.push_back("{\"capacity\": 0, \"item_name\": \"" + item + "\", \"slots\": []}");
-    if (entries.empty()) return 0;
-    std::string generated;
-    std::wstring wleaf(leaf.begin(), leaf.end());
-    if (!AppendToLastList(text, entries, "        ") || !WriteGeneratedFile(wleaf, text, generated)) {
+    for (const std::string& item : items) {
+        if (!missing.count(item) && text.find("\"" + item + "\"") != std::string::npos) continue;
+        std::string slots, itemText;
+        auto file = g_packItemFiles.find(item);
+        if (file != g_packItemFiles.end() && ReadEngineFile(pak, file->second.c_str(), "rb", 0, itemText)) {
+            slots = PresetSlots(itemText);
+            if (!slots.empty()) Log("Skin pack hero %s: loadout from %s", item.c_str(), file->second.c_str());
+        }
+        entries.push_back("{\"capacity\": 0, \"item_name\": \"" + item + "\", \"slots\": [" + slots + "]}");
+    }
+    if (!entries.empty() && !AppendToLastList(text, entries, "        ")) {
         Log("Inventory file %s not extended; equipped skin pack items may be reset after a match", path);
         return 0;
     }
+    int equipped = 0;
+    if (haveLinks) {
+        std::string withLinks = text;
+        equipped = ApplySavedEquipment(withLinks, links);
+        if (equipped > 0) text.swap(withLinks);
+        else if (equipped < 0) Log("Inventory file %s: saved equipment not laid over (unexpected layout)", path);
+    }
+    if (entries.empty() && equipped <= 0) return 0;
+    std::string generated;
+    std::wstring wleaf(leaf.begin(), leaf.end());
+    if (!WriteGeneratedFile(wleaf, text, generated)) {
+        Log("Inventory file %s not written; equipped skin pack items may be reset after a match", path);
+        return 0;
+    }
     uint32_t handle = g_origFOpen(pak, generated.c_str(), mode, flags);
-    Log("Inventory file %s served with %zu owned, badge and skin pack items%s", path, entries.size(),
+    Log("Inventory file %s served with %zu owned, badge and skin pack items, saved equipment on %d items (%ls)%s",
+        path, entries.size(), equipped > 0 ? equipped : 0, linksFrom.empty() ? L"no saved equipment" : linksFrom.c_str(),
         handle ? "" : ": NOT OPENED, the game's own is used");
     return handle;
 }
@@ -3102,12 +3534,358 @@ static bool ReadGameFile(const char* path, std::string& text)
     return pak && g_origFOpen && ReadEngineFile(pak, path, "rb", 0, text);
 }
 
+// The code that talks to our stats server (rating and profile pages, sign-in). Those pages are unfinished and not in the
+// public pak, so the public DLL has none of it: no network code of its own, as its README says.
+#if !defined(PUBLIC_RELEASE) || defined(SHINTSUGI_AUTH)
+#define SHINTSUGI_WEB
+#endif
+
+#ifdef SHINTSUGI_WEB
+// ---- Backend API for the game's UI.
+// The UI (Coherent Gameface) can't reach a server: it hands http:// requests to the game's image downloader, whose
+// AWS WinHttp client fails them all (495 http_cert_error, also seen on the online login). So the page asks the game's
+// file system instead: coui://shintsugi/api/<route>.json reaches CCryPak::FOpen as "shintsugi/api/<route>.json", and
+// this hook answers it with a live GET <backend>/api/<route> (WinHTTP, nothing cached), written to
+// generated\api_<route>.json and opened from there. The pak carries a placeholder at that path (shintsugi.pak), so
+// the UI finds the file at all; without this DLL the page reads the placeholder's error.
+// Backend: %LOCALAPPDATA%\Shatterline\backend.txt (first line, e.g. http://203.0.113.5:8130), else kDefaultBackend:
+// for now the Shintsugi stats server on this PC, later the gateway / matchmaking service.
+static const wchar_t kDefaultBackend[] = L"http://localhost:8130";
+static CRITICAL_SECTION g_apiLock;
+
+static std::wstring BackendUrl()
+{
+    std::wstring url = kDefaultBackend;
+    FILE* f = _wfopen((g_dir + L"\\backend.txt").c_str(), L"rb");
+    if (f) {
+        char line[512] = {};
+        if (fgets(line, sizeof(line), f)) {
+            std::string s(line);
+            size_t a = s.find_first_not_of(" \t\r\n\xEF\xBB\xBF"), b = s.find_last_not_of(" \t\r\n/");
+            if (a != std::string::npos && b != std::string::npos && b >= a) {
+                s = s.substr(a, b - a + 1);
+                if (s.compare(0, 7, "http://") == 0 || s.compare(0, 8, "https://") == 0) url.assign(s.begin(), s.end());
+                else Log("API: backend.txt ignored (not an http:// or https:// address)");
+            }
+        }
+        fclose(f);
+    }
+    return url;
+}
+
+// "shintsugi/api/<route>.json" anywhere in the path (any case, either slash) -> route ("v1/stats/rating")
+static bool ApiRoute(const char* path, std::string& route)
+{
+    static const char kMark[] = "shintsugi/api/";
+    const size_t n = sizeof(kMark) - 1;
+    for (const char* p = path; *p; p++) {
+        size_t i = 0;
+        while (i < n && p[i] && (tolower((unsigned char)p[i]) == kMark[i] || (kMark[i] == '/' && p[i] == '\\'))) i++;
+        if (i < n) continue;
+        std::string r(p + n);
+        r = r.substr(0, r.find_first_of("?#"));   // in case the UI's query reaches the file system
+        for (char& c : r) c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
+        if (r.size() > 5 && r.compare(r.size() - 5, 5, ".json") == 0) r.resize(r.size() - 5);
+        if (r.empty() || r.size() > 200 || r.find("..") != std::string::npos || r[0] == '/') return false;
+        for (char c : r) if (!isalnum((unsigned char)c) && c != '/' && c != '_' && c != '-' && c != '.') return false;
+        route = r;
+        return true;
+    }
+    return false;
+}
+
+static std::string JsonText(const std::string& s)
+{
+    std::string o = "\"";
+    for (char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += c; }
+        else if ((unsigned char)c < 0x20) o += ' ';
+        else o += c;
+    }
+    return o + "\"";
+}
+
+// method url (with a JSON body when sent is not empty) -> body and HTTP status; false with err when there is no answer
+static bool HttpSend(const wchar_t* method, const std::wstring& url, const std::string& sent, std::string& body,
+                     DWORD& status, std::string& err)
+{
+    typedef void* HINTERNET_;
+    HMODULE w = LoadLibraryW(L"winhttp.dll");
+    if (!w) { err = "winhttp.dll not loaded"; return false; }
+    typedef HINTERNET_ (WINAPI *OpenFn)(LPCWSTR, DWORD, LPCWSTR, LPCWSTR, DWORD);
+    typedef BOOL (WINAPI *CrackFn)(LPCWSTR, DWORD, DWORD, void*);
+    typedef HINTERNET_ (WINAPI *ConnectFn)(HINTERNET_, LPCWSTR, WORD, DWORD);
+    typedef HINTERNET_ (WINAPI *RequestFn)(HINTERNET_, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR*, DWORD);
+    typedef BOOL (WINAPI *SendFn)(HINTERNET_, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_PTR);
+    typedef BOOL (WINAPI *ReceiveFn)(HINTERNET_, LPVOID);
+    typedef BOOL (WINAPI *QueryFn)(HINTERNET_, DWORD, LPCWSTR, LPVOID, LPDWORD, LPDWORD);
+    typedef BOOL (WINAPI *ReadFn)(HINTERNET_, LPVOID, DWORD, LPDWORD);
+    typedef BOOL (WINAPI *TimeoutsFn)(HINTERNET_, int, int, int, int);
+    typedef BOOL (WINAPI *CloseFn)(HINTERNET_);
+    auto open = (OpenFn)GetProcAddress(w, "WinHttpOpen");
+    auto crack = (CrackFn)GetProcAddress(w, "WinHttpCrackUrl");
+    auto connect = (ConnectFn)GetProcAddress(w, "WinHttpConnect");
+    auto request = (RequestFn)GetProcAddress(w, "WinHttpOpenRequest");
+    auto send = (SendFn)GetProcAddress(w, "WinHttpSendRequest");
+    auto receive = (ReceiveFn)GetProcAddress(w, "WinHttpReceiveResponse");
+    auto query = (QueryFn)GetProcAddress(w, "WinHttpQueryHeaders");
+    auto read = (ReadFn)GetProcAddress(w, "WinHttpReadData");
+    auto timeouts = (TimeoutsFn)GetProcAddress(w, "WinHttpSetTimeouts");
+    auto close = (CloseFn)GetProcAddress(w, "WinHttpCloseHandle");
+    if (!open || !crack || !connect || !request || !send || !receive || !query || !read || !timeouts || !close) {
+        err = "WinHTTP functions missing"; return false;
+    }
+    // URL_COMPONENTS (winhttp.h), the fields this needs
+    struct UrlParts {
+        DWORD dwStructSize; LPWSTR lpszScheme; DWORD dwSchemeLength; int nScheme; LPWSTR lpszHostName;
+        DWORD dwHostNameLength; WORD nPort; LPWSTR lpszUserName; DWORD dwUserNameLength; LPWSTR lpszPassword;
+        DWORD dwPasswordLength; LPWSTR lpszUrlPath; DWORD dwUrlPathLength; LPWSTR lpszExtraInfo; DWORD dwExtraInfoLength;
+    } u = {};
+    u.dwStructSize = sizeof(u); u.dwSchemeLength = u.dwHostNameLength = u.dwUrlPathLength = u.dwExtraInfoLength = (DWORD)-1;
+    if (!crack(url.c_str(), 0, 0, &u)) { err = "bad backend address"; return false; }
+    std::wstring host(u.lpszHostName, u.dwHostNameLength), rest(u.lpszUrlPath, u.dwUrlPathLength);
+    rest += std::wstring(u.lpszExtraInfo ? u.lpszExtraInfo : L"", u.lpszExtraInfo ? u.dwExtraInfoLength : 0);
+    const bool secure = u.nScheme == 2;   // INTERNET_SCHEME_HTTPS
+    bool ok = false;
+    HINTERNET_ s = open(L"Shintsugi/1.0", 1 /* NO_PROXY */, nullptr, nullptr, 0), c = nullptr, r = nullptr;
+    if (s) {
+        timeouts(s, 3000, 3000, 5000, 5000);
+        c = connect(s, host.c_str(), u.nPort, 0);
+    }
+    if (c) r = request(c, method, rest.c_str(), nullptr, nullptr, nullptr, secure ? 0x00800000 /* SECURE */ : 0);
+    const wchar_t* headers = sent.empty() ? L"Accept: application/json\r\n"
+                                          : L"Accept: application/json\r\nContent-Type: application/json\r\n";
+    if (r && send(r, headers, (DWORD)-1, sent.empty() ? nullptr : (LPVOID)sent.data(), (DWORD)sent.size(),
+                  (DWORD)sent.size(), 0) && receive(r, nullptr)) {
+        DWORD size = sizeof(status);
+        query(r, 19 /* STATUS_CODE */ | 0x20000000 /* FLAG_NUMBER */, nullptr, &status, &size, nullptr);
+        char buf[16384];
+        DWORD got = 0;
+        ok = true;
+        while (read(r, buf, sizeof(buf), &got) && got > 0) {
+            body.append(buf, got);
+            if (body.size() > (8u << 20)) { err = "answer too big"; ok = false; break; }
+        }
+    } else {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "no answer (WinHTTP error %lu)", GetLastError());
+        err = msg;
+    }
+    if (r) close(r);
+    if (c) close(c);
+    if (s) close(s);
+    return ok;
+}
+
+static bool HttpGet(const std::wstring& url, std::string& body, DWORD& status, std::string& err)
+{
+    return HttpSend(L"GET", url, std::string(), body, status, err);
+}
+
+#ifdef SHINTSUGI_AUTH   // off by default (build.ps1 -Auth): not part of the release until the next steps exist
+// ---------------------------------------------------------------------------------------------------------
+// Steam sign-in on our backend, step 0 (feasibility; docs/prompts/player-state-auth.md): once Steam is ready (the
+// squad bridge's "state" poll, about once a second in the lobby), get a ticket with ISteamUser::GetAuthSessionTicket
+// and send it as hex to POST <backend>/api/v1/auth/steam {ticket, appid, account}. The stats server checks it with
+// the Steam Web API and logs the account Steam names; the DLL only logs the answer ("Auth: ..."). No token yet.
+// GetAuthSessionTicket answers at once, but Steam needs a moment to register the ticket (the
+// GetAuthSessionTicketResponse_t callback, which the game's callback pump would eat), so the worker waits 2 s first.
+// No ticket (Steam not logged on yet) -> next try in 10 s; no answer from the backend -> again in 60 s; at most 5 tries.
+// The ticket is cancelled once the answer is in. The ticket bytes are never logged.
+typedef uint32_t (*GetAuthSessionTicketFn)(void* user, void* ticket, int maxTicket, uint32_t* size, const void* identity);
+typedef void (*CancelAuthTicketFn)(void* user, uint32_t ticket);
+static GetAuthSessionTicketFn g_getAuthTicket;
+static CancelAuthTicketFn g_cancelAuthTicket;
+static int g_authState;          // 0 waiting for the next try, 1 asking the backend, 2 done, -1 gave up / unavailable
+static int g_authTries;
+static uint32_t g_authTicket;
+static ULONGLONG g_authNextTry;
+static bool g_authAnswered;      // under g_lock: the worker's result is in g_authResult
+static bool g_authRetry;         // under g_lock: no answer from the backend (try again later)
+static std::string g_authResult; // under g_lock
+static const int kAuthMaxTries = 5;
+static const ULONGLONG kAuthNoTicketMs = 10000, kAuthNoAnswerMs = 60000;
+
+static DWORD WINAPI AuthWorker(LPVOID param)
+{
+    std::string* sent = (std::string*)param;
+    Sleep(2000);
+    std::wstring url = BackendUrl() + L"/api/v1/auth/steam";
+    std::string body, err;
+    DWORD status = 0, t0 = GetTickCount();
+    bool answered = HttpSend(L"POST", url, *sent, body, status, err);
+    delete sent;
+    for (char& c : body) if ((unsigned char)c < 0x20) c = ' ';
+    if (body.size() > 300) body = body.substr(0, 300) + "...";
+    char head[96];
+    snprintf(head, sizeof(head), " (%lu ms) -> ", GetTickCount() - t0);
+    std::string result = std::string(url.begin(), url.end()) + head +
+                         (answered ? "HTTP " + std::to_string(status) + " " + body : err);
+    EnterCriticalSection(&g_lock);
+    g_authResult = result;
+    g_authRetry = !answered;
+    g_authAnswered = true;
+    LeaveCriticalSection(&g_lock);
+    return 0;
+}
+
+// Main thread, Steam ready
+static void AuthPoll()
+{
+    if (g_authState < 0 || g_authState == 2) return;
+    if (!g_getAuthTicket) {
+        HMODULE m = GetModuleHandleW(L"steam_api64.dll");
+        g_getAuthTicket = m ? (GetAuthSessionTicketFn)GetProcAddress(m, "SteamAPI_ISteamUser_GetAuthSessionTicket") : nullptr;
+        g_cancelAuthTicket = m ? (CancelAuthTicketFn)GetProcAddress(m, "SteamAPI_ISteamUser_CancelAuthTicket") : nullptr;
+        if (!g_getAuthTicket || !g_cancelAuthTicket) { Log("Auth: GetAuthSessionTicket missing in steam_api64.dll; no sign-in"); g_authState = -1; return; }
+    }
+    if (g_authState == 1) {
+        std::string result;
+        bool retry = false, done = false;
+        EnterCriticalSection(&g_lock);
+        if (g_authAnswered) { done = true; result = g_authResult; retry = g_authRetry; g_authAnswered = false; }
+        LeaveCriticalSection(&g_lock);
+        if (!done) return;
+        g_cancelAuthTicket(g_steam.user, g_authTicket);
+        g_authTicket = 0;
+        Log("Auth: POST %s", result.c_str());
+        if (retry && g_authTries < kAuthMaxTries) { g_authState = 0; g_authNextTry = GetTickCount64() + kAuthNoAnswerMs; }
+        else g_authState = retry ? -1 : 2;
+        if (g_authState == -1) Log("Auth: gave up after %d tries", g_authTries);
+        return;
+    }
+    if (GetTickCount64() < g_authNextTry) return;
+    ++g_authTries;
+    unsigned char ticket[2048];
+    uint32_t size = 0;
+    uint32_t handle = g_getAuthTicket(g_steam.user, ticket, (int)sizeof(ticket), &size, nullptr);
+    if (!handle || !size || size > sizeof(ticket)) {
+        Log("Auth: no Steam ticket yet (try %d of %d, handle %u, %u bytes)", g_authTries, kAuthMaxTries, handle, size);
+        if (handle) g_cancelAuthTicket(g_steam.user, handle);
+        if (g_authTries >= kAuthMaxTries) { g_authState = -1; Log("Auth: gave up"); }
+        else g_authNextTry = GetTickCount64() + kAuthNoTicketMs;
+        return;
+    }
+    static const char kHex[] = "0123456789abcdef";
+    std::string hex;
+    for (uint32_t i = 0; i < size; ++i) { hex += kHex[ticket[i] >> 4]; hex += kHex[ticket[i] & 15]; }
+    std::string* sent = new std::string("{\"ticket\": \"" + hex + "\", \"appid\": " + std::to_string(g_steamAppId) +
+                                        ", \"account\": " + std::to_string(g_steamMe) + "}");
+    g_authTicket = handle;
+    g_authState = 1;
+    HANDLE t = CreateThread(nullptr, 0, AuthWorker, sent, 0, nullptr);
+    if (t) { CloseHandle(t); Log("Auth: Steam ticket %u (%u bytes, account %u, app %u), sending it to the backend", handle, size, g_steamMe, g_steamAppId); }
+    else {
+        delete sent;
+        g_cancelAuthTicket(g_steam.user, handle);
+        g_authTicket = 0;
+        g_authState = -1;
+        Log("Auth: no worker thread");
+    }
+}
+#endif // SHINTSUGI_AUTH
+
+// Profile statistics for the game's profile page (custom\lua\profile_stats.lua): the bridge command
+// "stats\1<profile id>" answers "pending\n" while <backend>/api/v1/stats/profile/<id>/lines is fetched on a worker
+// thread (the menu never waits on the network), then "ok\n<lines>" or "none\n" (no backend, unknown player). An answer
+// is kept 30 s, so opening the profile again doesn't ask again at once. The worker doesn't log (Log isn't
+// thread-safe); the result is logged by the next bridge call.
+struct StatsEntry { int state = 0; std::string text, why; DWORD at = 0; bool logged = false; };   // 1 pending, 2 ok, 3 none
+static std::map<std::string, StatsEntry> g_stats;   // under g_lock
+
+static DWORD WINAPI StatsWorker(LPVOID param)
+{
+    std::string id = *(std::string*)param;
+    delete (std::string*)param;
+    std::wstring url = BackendUrl() + L"/api/v1/stats/profile/" + std::wstring(id.begin(), id.end()) + L"/lines";
+    std::string body, err;
+    DWORD status = 0, t0 = GetTickCount();
+    bool answered = HttpGet(url, body, status, err);
+    bool ok = answered && status == 200 && body.size() < 65536 && body.find('\0') == std::string::npos;
+    char why[160];
+    snprintf(why, sizeof(why), "%s (%zu bytes, %lu ms)", ok ? "200" : !answered ? err.c_str() :
+             status == 404 ? "unknown player (404)" : status == 200 ? "answer refused" : "backend error",
+             body.size(), GetTickCount() - t0);
+    EnterCriticalSection(&g_lock);
+    StatsEntry& e = g_stats[id];
+    e.state = ok ? 2 : 3;
+    e.text = ok ? body : std::string();
+    e.why = std::string(url.begin(), url.end()) + " -> " + why;
+    e.at = GetTickCount();
+    e.logged = false;
+    LeaveCriticalSection(&g_lock);
+    return 0;
+}
+
+static std::string StatsCommand(const std::string& id)
+{
+    if (id.empty() || id.size() > 20 || id.find_first_not_of("0123456789") != std::string::npos) return "none\n";
+    std::string reply, line;
+    bool start = false;
+    EnterCriticalSection(&g_lock);
+    StatsEntry& e = g_stats[id];
+    if (e.state == 1) reply = "pending\n";
+    else if (e.state != 0 && GetTickCount() - e.at < 30000) reply = e.state == 2 ? "ok\n" + e.text : "none\n";
+    else { e.state = 1; e.at = GetTickCount(); start = true; reply = "pending\n"; }
+    if (e.state >= 2 && !e.logged) { line = e.why; e.logged = true; }
+    LeaveCriticalSection(&g_lock);
+    if (!line.empty()) Log("Profile statistics: GET %s", line.c_str());
+    if (start) {
+        HANDLE t = CreateThread(nullptr, 0, StatsWorker, new std::string(id), 0, nullptr);
+        if (t) CloseHandle(t);
+        else {
+            EnterCriticalSection(&g_lock);
+            g_stats[id].state = 3; g_stats[id].at = GetTickCount();
+            LeaveCriticalSection(&g_lock);
+            Log("Profile statistics: no worker thread for %s", id.c_str());
+            return "none\n";
+        }
+    }
+    return reply;
+}
+
+// Answers coui://shintsugi/api/<route>.json: the backend's JSON on 200, else {"error": ..., "status": N}
+static uint32_t ServeApi(void* pak, const std::string& route, const char* mode, uint32_t flags)
+{
+    std::wstring base = BackendUrl(), url = base + L"/api/" + std::wstring(route.begin(), route.end());
+    std::string body, err;
+    DWORD status = 0, t0 = GetTickCount();
+    bool answered = HttpGet(url, body, status, err);
+    std::string text = body;
+    if (!answered || status != 200) {
+        if (answered) { char m[48]; snprintf(m, sizeof(m), "the backend answered %lu", status); err = m; }
+        std::string b(base.begin(), base.end());
+        text = "{\"error\": " + JsonText(err) + ", \"status\": " + std::to_string(answered ? status : 0) +
+               ", \"backend\": " + JsonText(b) + "}";
+    }
+    std::string leaf = "api_" + route;
+    for (char& c : leaf) if (c == '/' || c == '.') c = '_';
+    std::string ansi;
+    uint32_t handle = 0;
+    if (WriteGeneratedFile(std::wstring(leaf.begin(), leaf.end()) + L".json", text, ansi))
+        handle = g_origFOpen(pak, ansi.c_str(), mode, flags);
+    Log("API: GET %ls -> %s (%zu bytes, %lu ms)%s", url.c_str(),
+        answered ? (status == 200 ? "200" : std::to_string(status).c_str()) : err.c_str(), body.size(),
+        GetTickCount() - t0, handle ? "" : "; NOT served (the pak's placeholder is read)");
+    return handle;
+}
+#else
+static std::string StatsCommand(const std::string&) { return "none\n"; }
+#endif // SHINTSUGI_WEB
+
 static uint32_t HookFOpen(void* pak, const char* path, const char* mode, uint32_t flags)
 {
     if (!g_cryPak) g_cryPak = pak;
     if (!path) return g_origFOpen(pak, path, mode, flags);
     uint32_t handle = 0;
-    std::string leaf;
+    std::string leaf, route;
+#ifdef SHINTSUGI_WEB
+    if (ApiRoute(path, route)) {
+        EnterCriticalSection(&g_apiLock);
+        handle = ServeApi(pak, route, mode, flags);
+        LeaveCriticalSection(&g_apiLock);
+    } else
+#endif
     if (_stricmp(path, kConfigsPath) == 0 && !g_packIconLists.empty()) {
         EnterCriticalSection(&g_configsLock);
         if (g_configsState == 0) g_configsState = MakeMergedConfigs(pak, mode, flags) ? 1 : 2;
@@ -3132,6 +3910,9 @@ static void InstallSkinPacks()
 {
     ScanSkinPacks();
     InitializeCriticalSection(&g_configsLock);
+#ifdef SHINTSUGI_WEB
+    InitializeCriticalSection(&g_apiLock);
+#endif
     g_origFOpen = (FOpenFn)RedirectThunk(kFOpenThunk, kFOpen, kFOpenProlog, sizeof(kFOpenProlog),
                                          (void*)&HookFOpen, "skin pack icons are not shown, equipped pack items "
                                          "are reset after a match");
@@ -3170,6 +3951,7 @@ static void Install()
     bool online = wcsstr(GetCommandLineW(), L"-auth_server") != nullptr;
     if (online) Log("Online backend (-auth_server): the offline profile is not used this session");
     else LoadProfile();
+    RestoreEmptiedEquipment();
     WriteSlot(kWalletInitSlot, (void*)&HookWalletInit);
     for (uintptr_t s : kAddCurrencySlots) WriteSlot(s, (void*)&HookAddCurrency);
     for (uintptr_t s : kGetCurrencySlots) WriteSlot(s, (void*)&HookGetCurrency);
@@ -3180,6 +3962,7 @@ static void Install()
     if (!online) InstallNameplateHooks();
     InstallSquadHooks();
     InstallOutfitPartPatch();
+    InstallEquipmentResetPatch();
     InstallCustomSliceLookup();
     InstallOnlineBackendSwitch();
     InstallSkinPacks();

@@ -51,6 +51,27 @@ few KB). Install it with the pack's server\InstallServer.cmd, the same steps as 
 - Updating shintsugi_server.pak leaves the packs' server files in place, and the other way round.
 
 
+RESTART AFTER EVERY MATCH
+-------------------------
+A server normally stays up and loads the next mission. One that had been running for about three days made the
+players' game freeze for a moment again and again, most visibly in PvP; after a restart that was gone. So restart
+your servers at least once a day, or let the script in the restart folder do it after every match:
+1. Copy the three files of the restart folder (server_loop.cmd, pick_mission.ps1, wait_internet.ps1) into the
+   server folder (the one with Bin.Release.Dedicated and game01). If you have a server_loop.cmd of your own there,
+   keep a copy of it.
+2. Start each server with it from that folder, for example in a command prompt:
+   server_loop.cmd 0c "My FFA server" 30094 game_server_config_pvp_ffa.json ServerFFA.log "+highlight_enabled 1"
+   The values: window color, window title, port, config file, log file, extra options. The last two are optional;
+   each server needs its own port and log file.
+Every start gets one mission of your config (randomize_missions true: each mission once in random order, then a new
+order; false: the order of the config). The server quits when the match is over and starts again after 3 seconds
+with the next mission. Your config files are not changed: the script writes its copies to
+Bin.Release.Dedicated\run. To stop a server, close its window.
+A server nobody joins doesn't restart by itself: restart it by hand now and then.
+Before each start the script checks the internet connection (it connects to api.epicgames.dev, the service the
+server list runs on) and waits up to an hour for it: a server that starts without internet never loads a map.
+
+
 KILL CAM
 --------
 Kill cam after PvP matches: add +highlight_enabled 1 to the PvP server's command line, e.g.

@@ -2,7 +2,8 @@
 #   (default)  out\version.dll         for us and close friends; -Install copies it into the game's Bin
 #   -Public    out\public\version.dll  for everyone else (public download, friend zip): knows the private badges of
 #              custom\private_items.txt (shows them on players who wear them) but doesn't own them
-param([switch]$Install, [switch]$Public)
+#   -Auth      also compiles the Steam sign-in on our backend (step 0, SHINTSUGI_AUTH); off by default
+param([switch]$Install, [switch]$Public, [switch]$Auth)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $cxx = Get-ChildItem "$here\..\tools\llvm-mingw" -Recurse -Filter 'x86_64-w64-mingw32-clang++.exe' | Select-Object -First 1
@@ -23,6 +24,7 @@ if ($Public) {
     "Private badges (shown, not owned): $($names -join ', ')"
     $defines = @('-DPUBLIC_RELEASE')
 }
+if ($Auth) { $defines += "-DSHINTSUGI_AUTH" }
 # -static: no libc++/winpthread DLLs next to the game; only Windows system DLLs are needed
 & $cxx.FullName -std=c++17 -O2 -Wall -shared -static -s @defines -o "$out\version.dll" `
     "$here\offline_profile.cpp" "$here\version.def"

@@ -1,7 +1,7 @@
 @echo off
 rem Shintsugi (Shatterline mod) - uninstaller. Double-click it: it removes the mod's files from the game folder
 rem (Bin\version.dll, game01\shintsugi.pak, every skin pack game01\shintsugi_skins_*.pak, plus the paks of earlier
-rem versions). Your saved progress is kept.
+rem versions). Your saved progress is kept, and a copy of it is made first in %LOCALAPPDATA%\Shatterline_backups.
 rem The game folder can also be given: drop the Shatterline folder onto this file.
 setlocal
 title Shintsugi (Shatterline mod) - uninstall
@@ -29,6 +29,7 @@ tasklist /fi "imagename eq Shatterline.exe" | find /i "Shatterline.exe" >nul && 
 )
 echo Game folder: "%GAME%"
 echo.
+call :backup || goto backupfail
 for %%F in (shintsugi.pak s9_client_mods.pak s9_client_mods.pak.bak s9_client_mods.pak.old zz_custom.pak zz_custom.pak.old) do (
   if exist "%GAME%\game01\%%F" del /f /q "%GAME%\game01\%%F" && echo Removed game01\%%F
 )
@@ -48,11 +49,18 @@ call :catalog || goto catalogfail
 echo.
 echo Done. The game is back to normal.
 echo Your progress is kept in "%LOCALAPPDATA%\Shatterline" (delete that folder to start over).
+echo Note: the game without the mod clears the saved looks of your agents when it starts. The copy made above has them.
 goto end
 
 :notfound
 echo.
 echo That is not the Shatterline folder (it must contain Bin\Shatterline.exe).
+goto end
+
+:backupfail
+echo.
+echo Your saves in "%LOCALAPPDATA%\Shatterline" could not be copied, so nothing was changed.
+echo Check the free space on that drive and run this file again.
 goto end
 
 :catalogfail
@@ -63,6 +71,22 @@ echo To get it back: in Steam, verify the integrity of the game files.
 :end
 echo.
 pause
+exit /b 0
+
+rem Copies the saves (%LOCALAPPDATA%\Shatterline: progress, equipment, settings) into a new dated folder of
+rem %LOCALAPPDATA%\Shatterline_backups. Only copies: the saves themselves and older backups are never changed.
+rem Left out: downloaded news pictures and files the mod makes anew at each start.
+:backup
+set "SAVES=%LOCALAPPDATA%\Shatterline"
+if not exist "%SAVES%\" exit /b 0
+set "STAMP="
+for /f %%D in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HHmmss"') do set "STAMP=%%D"
+if not defined STAMP exit /b 1
+set "BACKUP=%LOCALAPPDATA%\Shatterline_backups\%STAMP%_before_uninstall"
+"%SystemRoot%\System32\robocopy.exe" "%SAVES%" "%BACKUP%" /e /r:2 /w:1 /xd generated /xf image_cache_*.savedata >nul
+if errorlevel 8 exit /b 1
+echo Saved a copy of your progress and equipment: "%BACKUP%"
+echo.
 exit /b 0
 
 rem Lists the models of the Shintsugi paks still installed in the game's asset catalog; with none left, the

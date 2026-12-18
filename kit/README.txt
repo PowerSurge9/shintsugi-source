@@ -47,11 +47,16 @@ The new skins are not in this archive. They come as skin packs: separate downloa
 To drop a pack, run its Uninstall.cmd (or delete its file from game01). Its README.txt has the details.
 
 The packs when this version came out:
+Biker Goggles         Brisa, Kite, Mongoose, Orbit, Pill, Ram, Strix: Malva's Biker Goggles
 Brisa Camo            Brisa: Winter, Hexagon, Pixel, Jungle, Trench, Forest and Lush Turtleneck + Leggings
 Brisa Outfits         Brisa: Star Ray Outfit, Libiac Suit, Libiac Mask, Celestial Empire Turtleneck + Leggings
+Face Paints: Mixup Women
+                      Brisa, Malva, Strix: face paints of the other agents
+Hidden Arsenal        Weapons: Drachen Prototype, Kungen Cartel, Light mace
 Malva Gilded          Malva: Gilded Shellguard Jacket I and II, Gilded Overalls, Gilded Polar Hat I and II
 Mongoose Bloodstream  Mongoose: Bloodstream Cyber Soldier
-Pill Camo             Pill: Winter and Abstract Vest + Pants
+Pill Camo             Pill: Winter, Abstract, Hexagon, Pixel, Jungle, Trench, Forest, Lush, Botanical and
+                      Botanical Dark Vest + Pants
 Pill Outfits          Pill: Black Ops and Crimson Vest + Pants, Blackgold Vest, Pants and Cap, Bulldog Beanie
 
 What to expect:
@@ -78,6 +83,17 @@ Double-click Uninstall.cmd. The game is back to normal.
 Your progress stays in %LOCALAPPDATA%\Shatterline (delete that folder to start over). offline_profile.json.bak
 there is your progress from before the last game session: if a session went wrong, close the game and copy it over
 offline_profile.json.
+
+
+YOUR SAVES
+----------
+The mod's installers never change your saves. Install.cmd and Uninstall.cmd first copy them to a new dated folder in
+%LOCALAPPDATA%\Shatterline_backups. Old copies are never deleted; delete the ones you don't need yourself.
+To go back to a copy: close the game and copy what is inside that dated folder into %LOCALAPPDATA%\Shatterline,
+replacing the files there.
+The game started without the mod clears the saved looks of your agents, because it doesn't know the mod's items. Once
+you have played this version, the mod puts them back by itself the next time you start the game with it. Otherwise use
+the copy made by Uninstall.cmd.
 
 
 WHAT'S INSIDE

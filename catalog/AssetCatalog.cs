@@ -16,6 +16,10 @@ public class CatalogFile {
 public static class AssetCatalog {
     public static readonly Guid DynamicSliceType = new Guid("78802ABF-9595-463A-8D2B-D022F906F9B1");
     public static readonly Guid MeshType = new Guid("C2869E3B-DDA0-4E01-8FE3-6770D788866B");
+    // EMotionFX motion (win poses), as the game's catalog lists animations/**/*.motion
+    public static readonly Guid MotionType = new Guid("00494B8E-7578-4BA2-8B28-272E90680787");
+    // AI spawner config (config/**/*.spawner, JSON), as slices name it in an AISpawnerConfigComponent "Config Source"
+    public static readonly Guid SpawnerType = new Guid("C32E74C6-0B3F-45E9-81F7-F130DC0019D7");
 
     const uint PairCrc = 0x41405e39, KeyCrc = 0xa2756c5a, ValueCrc = 0x3b7c3de0;
     const uint InfoIdCrc = 0x2289cf4d, PathCrc = 0x826946c9, SizeCrc = 0x8719f571, TypeCrc = 0xabbf8d5f;
@@ -34,6 +38,8 @@ public static class AssetCatalog {
         string p = path.ToLowerInvariant();
         if (p.EndsWith(".dynamicslice")) return DynamicSliceType;
         if (p.EndsWith(".cgf")) return MeshType;
+        if (p.EndsWith(".motion")) return MotionType;
+        if (p.EndsWith(".spawner")) return SpawnerType;
         return null;
     }
 
